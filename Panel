@@ -1,0 +1,374 @@
+-- Modern Admin Panel (LocalScript) — Mobile/Touch Friendly
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local hrp = character:WaitForChild("HumanoidRootPart")
+
+-- State
+local flying = false
+local noclip = false
+local flyConn, noclipConn
+local moveDir = Vector3.new() -- accumulated from held D-pad buttons
+
+-- === GUI SETUP ===
+local gui = Instance.new("ScreenGui")
+gui.Name = "AdminPanel"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 260, 0, 380)
+main.Position = UDim2.new(0, 20, 0.5, -190)
+main.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke", main)
+stroke.Color = Color3.fromRGB(90, 90, 255)
+stroke.Thickness = 1.5
+
+-- Title bar
+local title = Instance.new("Frame")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundColor3 = Color3.fromRGB(32, 32, 40)
+title.BorderSizePixel = 0
+title.Parent = main
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 12)
+
+local titleText = Instance.new("TextLabel")
+titleText.Size = UDim2.new(1, -40, 1, 0)
+titleText.Position = UDim2.new(0, 12, 0, 0)
+titleText.BackgroundTransparency = 1
+titleText.Text = "⚙ Admin Panel"
+titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.Font = Enum.Font.GothamBold
+titleText.TextSize = 16
+titleText.TextXAlignment = Enum.TextXAlignment.Left
+titleText.Parent = title
+
+-- === DRAG LOGIC (mouse + touch) ===
+local dragging, dragStart, startPos, dragInputId
+
+local function beginDrag(input)
+	dragging = true
+	dragInputId = input.UserInputType
+	dragStart = input.Position
+	startPos = main.Position
+end
+
+local function updateDrag(input)
+	if dragging and input.UserInputType == dragInputId then
+		local delta = input.Position - dragStart
+		main.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+	end
+end
+
+title.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		beginDrag(input)
+	end
+end)
+
+title.InputEnded:Connect(function(input)
+	if input.UserInputType == dragInputId then
+		dragging = false
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	updateDrag(input)
+end)
+
+-- Toggle visibility button
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0, 30, 0, 30)
+toggleBtn.Position = UDim2.new(1, -35, 0, 5)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+toggleBtn.Text = "—"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 18
+toggleBtn.Parent = title
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, -20, 1, -55)
+body.Position = UDim2.new(0, 10, 0, 48)
+body.BackgroundTransparency = 1
+body.Parent = main
+
+local layout = Instance.new("UIListLayout", body)
+layout.Padding = UDim.new(0, 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+toggleBtn.MouseButton1Click:Connect(function()
+	body.Visible = not body.Visible
+	main.Size = body.Visible and UDim2.new(0, 260, 0, 380) or UDim2.new(0, 260, 0, 48)
+end)
+
+-- Helper: styled button
+local function makeButton(text, order, color)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 36)
+	btn.BackgroundColor3 = color or Color3.fromRGB(45, 45, 60)
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 14
+	btn.LayoutOrder = order
+	btn.AutoButtonColor = false
+	btn.Parent = body
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	btn.MouseEnter:Connect(function()
+		TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(90, 90, 255)}):Play()
+	end)
+	btn.MouseLeave:Connect(function()
+		TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = color or Color3.fromRGB(45, 45, 60)}):Play()
+	end)
+	return btn
+end
+
+-- === TOUCH D-PAD (only visible while flying) ===
+local padGui = Instance.new("Frame")
+padGui.Size = UDim2.new(0, 180, 0, 130)
+padGui.Position = UDim2.new(1, -190, 1, -140)
+padGui.BackgroundTransparency = 1
+padGui.Visible = false
+padGui.Parent = gui
+
+local function padButton(text, pos, dirVector)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 50, 0, 50)
+	b.Position = pos
+	b.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+	b.Text = text
+	b.TextColor3 = Color3.fromRGB(255, 255, 255)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 20
+	b.AutoButtonColor = false
+	b.Parent = padGui
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+	local strokeB = Instance.new("UIStroke", b)
+	strokeB.Color = Color3.fromRGB(90, 90, 255)
+	strokeB.Thickness = 1
+
+	local isPressed = false
+
+	local function press()
+		if not isPressed then
+			isPressed = true
+			moveDir += dirVector
+			b.BackgroundColor3 = Color3.fromRGB(90, 90, 255)
+		end
+	end
+
+	local function release()
+		if isPressed then
+			isPressed = false
+			moveDir -= dirVector
+			b.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+		end
+	end
+
+	b.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			press()
+		end
+	end)
+
+	b.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			release()
+		end
+	end)
+
+	return b
+end
+
+-- Clean UI directional icons
+padButton("▲", UDim2.new(0, 65, 0, 0), Vector3.new(0, 0, -1))   -- Forward
+padButton("▼", UDim2.new(0, 65, 0, 55), Vector3.new(0, 0, 1))    -- Back
+padButton("◀", UDim2.new(0, 10, 0, 55), Vector3.new(-1, 0, 0))   -- Left
+padButton("▶", UDim2.new(0, 120, 0, 55), Vector3.new(1, 0, 0))   -- Right
+padButton("⤒", UDim2.new(0, 10, 0, 0), Vector3.new(0, 1, 0))    -- Up
+padButton("⤓", UDim2.new(0, 120, 0, 0), Vector3.new(0, -1, 0))   -- Down
+
+-- === COMMANDS ===
+
+-- Original BodyVelocity & BodyGyro Fly System
+local function startFly()
+	flying = true
+	padGui.Visible = true
+	moveDir = Vector3.new()
+
+	local bodyVel = Instance.new("BodyVelocity")
+	bodyVel.Name = "AdminFlyVel"
+	bodyVel.MaxForce = Vector3.new(1, 1, 1) * 1e6
+	bodyVel.Parent = hrp
+
+	local bodyGyro = Instance.new("BodyGyro")
+	bodyGyro.Name = "AdminFlyGyro"
+	bodyGyro.MaxTorque = Vector3.new(1, 1, 1) * 1e6
+	bodyGyro.Parent = hrp
+
+	flyConn = RunService.Heartbeat:Connect(function()
+		local cam = workspace.CurrentCamera
+		if not cam or not hrp then return end
+
+		local flatLook = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+		if flatLook.Magnitude > 0 then flatLook = flatLook.Unit end
+		local flatRight = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+		if flatRight.Magnitude > 0 then flatRight = flatRight.Unit end
+
+		local worldDir = (flatLook * -moveDir.Z) + (flatRight * moveDir.X) + Vector3.new(0, moveDir.Y, 0)
+
+		if worldDir.Magnitude > 0 then
+			bodyVel.Velocity = worldDir.Unit * 50
+		else
+			bodyVel.Velocity = Vector3.new()
+		end
+		bodyGyro.CFrame = CFrame.new(hrp.Position, hrp.Position + flatLook)
+	end)
+end
+
+local function stopFly()
+	flying = false
+	padGui.Visible = false
+	moveDir = Vector3.new()
+	if flyConn then 
+		flyConn:Disconnect()
+		flyConn = nil
+	end
+	local v = hrp:FindFirstChild("AdminFlyVel")
+	local g = hrp:FindFirstChild("AdminFlyGyro")
+	if v then v:Destroy() end
+	if g then g:Destroy() end
+end
+
+local flyBtn = makeButton("✈ Fly: OFF", 1)
+flyBtn.MouseButton1Click:Connect(function()
+	if flying then
+		stopFly()
+		flyBtn.Text = "✈ Fly: OFF"
+	else
+		startFly()
+		flyBtn.Text = "✈ Fly: ON"
+	end
+end)
+
+-- Noclip
+local noclipBtn = makeButton("👻 Noclip: OFF", 2)
+noclipBtn.MouseButton1Click:Connect(function()
+	noclip = not noclip
+	noclipBtn.Text = noclip and "👻 Noclip: ON" or "👻 Noclip: OFF"
+	if noclip then
+		noclipConn = RunService.Stepped:Connect(function()
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") then part.CanCollide = false end
+			end
+		end)
+	else
+		if noclipConn then noclipConn:Disconnect() end
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = true end
+		end
+	end
+end)
+
+-- Speed row: textbox + apply button
+local speedFrame = Instance.new("Frame")
+speedFrame.Size = UDim2.new(1, 0, 0, 36)
+speedFrame.BackgroundTransparency = 1
+speedFrame.LayoutOrder = 3
+speedFrame.Parent = body
+
+local speedBox = Instance.new("TextBox")
+speedBox.Size = UDim2.new(0.6, -4, 1, 0)
+speedBox.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+speedBox.PlaceholderText = "Speed (default 16)"
+speedBox.Text = ""
+speedBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedBox.Font = Enum.Font.Gotham
+speedBox.TextSize = 13
+speedBox.Parent = speedFrame
+Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0, 8)
+
+local speedApply = Instance.new("TextButton")
+speedApply.Size = UDim2.new(0.4, -4, 1, 0)
+speedApply.Position = UDim2.new(0.6, 8, 0, 0)
+speedApply.BackgroundColor3 = Color3.fromRGB(90, 90, 255)
+speedApply.Text = "Apply"
+speedApply.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedApply.Font = Enum.Font.GothamMedium
+speedApply.TextSize = 13
+speedApply.Parent = speedFrame
+Instance.new("UICorner", speedApply).CornerRadius = UDim.new(0, 8)
+
+speedApply.MouseButton1Click:Connect(function()
+	local num = tonumber(speedBox.Text)
+	if num and humanoid then
+		humanoid.WalkSpeed = num
+	end
+end)
+
+-- Heal
+local healBtn = makeButton("❤ Heal Full", 4)
+healBtn.MouseButton1Click:Connect(function()
+	if humanoid then
+		humanoid.Health = humanoid.MaxHealth
+	end
+end)
+
+-- Reset speed
+local resetSpeedBtn = makeButton("↩ Reset Speed", 5)
+resetSpeedBtn.MouseButton1Click:Connect(function()
+	if humanoid then
+		humanoid.WalkSpeed = 16
+	end
+	speedBox.Text = ""
+end)
+
+-- Kill self (respawn)
+local killBtn = makeButton("💀 Kill", 6, Color3.fromRGB(70, 35, 40))
+killBtn.MouseButton1Click:Connect(function()
+	if humanoid then
+		humanoid.Health = 0
+	end
+end)
+
+-- Jump power
+local jumpBtn = makeButton("⬆ Jump Boost", 7)
+jumpBtn.MouseButton1Click:Connect(function()
+	if humanoid then
+		humanoid.UseJumpPower = true
+		humanoid.JumpPower = humanoid.JumpPower == 50 and 100 or 50
+		jumpBtn.Text = humanoid.JumpPower == 100 and "⬆ Jump Boost: ON" or "⬆ Jump Boost"
+	end
+end)
+
+-- Re-hook character on respawn
+player.CharacterAdded:Connect(function(char)
+	stopFly()
+	if noclipConn then noclipConn:Disconnect() end
+	flyBtn.Text = "✈ Fly: OFF"
+	noclipBtn.Text = "👻 Noclip: OFF"
+	
+	character = char
+	humanoid = char:WaitForChild("Humanoid")
+	hrp = char:WaitForChild("HumanoidRootPart")
+	flying = false
+	noclip = false
+	padGui.Visible = false
+end)
